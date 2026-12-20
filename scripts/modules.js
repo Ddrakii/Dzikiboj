@@ -16,7 +16,7 @@ function collectModules(entry) {
     const imports = {};
     modules.set(id, { source, imports });
     for (const match of source.matchAll(/\brequire\s*\(([^)]*)\)/g)) {
-      if (id === 'server.js' && /^(['"])node:[\w/]+\1$/.test(match[1])) continue;
+      if (id === 'server.js' && /^(['"])(?:node:[\w/]+|ws)\1$/.test(match[1])) continue;
       const literal = /^\s*(['"])(\.\.?\/[\w./-]+\.js)\1\s*$/.exec(match[1]);
       if (!literal) throw Error(id + ' has an unsupported import: ' + match[0]);
       const name = literal[2];

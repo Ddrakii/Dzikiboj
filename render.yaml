@@ -5,6 +5,6 @@ services:
     plan: free
     region: frankfurt
     branch: main
-    buildCommand: node build.js && node --check server.js
+    buildCommand: npm ci --ignore-scripts && node build.js && node --check server.js
     startCommand: node server.js --hosted
     autoDeployTrigger: commit

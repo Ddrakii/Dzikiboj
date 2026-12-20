@@ -9,6 +9,7 @@ module.exports = {
   Skills: require('./skills.js'),
   connect: require('./net/connection.js'),
   interpolate: require('./net/interpolate.js'),
+  predictor: require('./net/predict.js'),
   makeForest: Forest.makeForest,
   makeRuins: Ruins.generate,
   Looks: require('./looks.js'),

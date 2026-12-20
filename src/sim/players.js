@@ -5,9 +5,16 @@ const trail = require('../trail.js');
 const combat = require('../combat.js');
 const { dist } = require('./math.js');
 
+function walkSpeed(p,time,landscape,R,equipped) {
+  const attackSlow=p.commitUntil-time>.22?.64:1;
+  const boots=trail.stat(p,28);
+  const gear=p.riding?1.82:equipped(p,28)?1.12+boots.tier*.02+(boots.perk===2?.05:0):1;
+  const ground=p.webbed?76:landscape.wet(p.x,p.y)||R.lakes.some(t=>dist(t,p)<112)?108:216;
+  return sagaRules.speed(p,time)*gear*attackSlow*ground;
+}
+
 function createPlayerUpdate(map, session, { catalog, sites, movement, journey, saga, damage, actions, intent, petTurn }) {
  const { R, size, landscape, camp, town, inVillage } = map;
- const { wet } = landscape;
  const { crypt } = R;
  const { s, nodes, rnd, event, spawn } = session;
  const { dashDelay, items, cleanBelt, equipped, canLearn, technology, available } = catalog;
@@ -121,9 +128,7 @@ function createPlayerUpdate(map, session, { catalog, sites, movement, journey, s
       p.dash=Math.max(0,p.dash-dt);
       if(p.dash<.00001)p.dash=0
     }else{
-      const attackSlow=p.commitUntil-s.time>.22?.64:1;
-      const boots=trail.stat(p,28);
-      const speed=sagaRules.speed(p,s.time)*(p.riding?1.82:equipped(p,28)?1.12+boots.tier*.02+(boots.perk===2?.05:0):1)*attackSlow*(p.webbed?76:wet(p.x,p.y)||R.lakes.some(t=>dist(t,p)<112)?108:216)*dt/Math.max(1,Math.hypot(u.x||0,u.y||0));
+      const speed=walkSpeed(p,s.time,landscape,R,equipped)*dt/Math.max(1,Math.hypot(u.x||0,u.y||0));
       move(p,(u.x||0)*speed,(u.y||0)*speed)
     }
     if(!p.deck&&!R.below(p)&&!map.sea?.away(p)){
@@ -162,3 +167,4 @@ function createPlayerUpdate(map, session, { catalog, sites, movement, journey, s
 }
 
 module.exports = createPlayerUpdate;
+module.exports.walkSpeed = walkSpeed;

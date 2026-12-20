@@ -21,12 +21,13 @@ function countFrame(now){
  if(!fpsTime||now-fpsTime>3000){fpsTime=now;fpsFrames=0;return}
  fpsFrames++;
  if(now-fpsTime<1000)return;
- fpsBadge.textContent=Math.round(1000*fpsFrames/(now-fpsTime))+' FPS';
+ fpsBadge.textContent=Math.round(1000*fpsFrames/(now-fpsTime))+' FPS'+
+   (online&&connection?.ping!=null?' · '+connection.ping+' ms · '+connection.transport:'');
  fpsFrames=0;fpsTime=now
 }
 function graphicsPanel(){
  return '<label>Grafika<select id="graphics"><option value="balanced">Zrównoważona</option><option value="fast">Wydajność</option><option value="high">Wysoka jakość</option></select></label>'+
- '<button id="fpsSwitch" aria-pressed="'+showFps+'">'+(showFps?'Ukryj':'Pokaż')+' licznik FPS</button>'
+   '<button id="fpsSwitch" aria-pressed="'+showFps+'">'+(showFps?'Ukryj':'Pokaż')+' licznik FPS'+(online?' i ping':'')+'</button>'
 }
 function wireGraphics(){
  const selectQuality=$('#graphics');selectQuality.value=graphics;
@@ -37,7 +38,7 @@ function wireGraphics(){
  };
  $('#fpsSwitch').onclick=()=>{
    showFps=!showFps;fpsBadge.hidden=!showFps;fpsTime=0;
-   $('#fpsSwitch').textContent=(showFps?'Ukryj':'Pokaż')+' licznik FPS';
+   $('#fpsSwitch').textContent=(showFps?'Ukryj':'Pokaż')+' licznik FPS'+(online?' i ping':'');
    $('#fpsSwitch').setAttribute('aria-pressed',String(showFps));
    try{localStorage.setItem('dzikoboj_fps',showFps?'1':'0')}catch{}
  }
@@ -784,7 +785,7 @@ function controls(){
  u.y=joy?joy.y:key('KeyS','ArrowDown')-key('KeyW','ArrowUp');
  u.fire=!placing&&(mouse||keys.has('Space'))
 }
-let latest = null, connection = null;
+let latest = null, connection = null, predict = null;
 if (online) {
   dialog('loading');
   const started=performance.now();
@@ -808,6 +809,7 @@ if (online) {
       Ruins.setPassages(s.passages);
       Ruins.relief.configure(s.hills);
       nodes = Forest.terrain(s.seed);
+      predict = gameAPI.predictor(Forest, Ruins, nodes);
       mineMap = atlasFloor = castleCellar = fortFloor = hamlet = null;
       initChart();
       mapBG = makeMapBG();
@@ -838,6 +840,7 @@ function frame(now){
    while(acc>=1/60-.00017){game.tick(1/60,{solo:u});acc-=1/60}
  }else if(online&&latest){
    s = gameAPI.interpolate(s, latest, id, u.a, dt, Ruins);
+   predict(s, latest, id, u, dt, connection.ping);
  }
  const p=s.players[id];
  if(p){

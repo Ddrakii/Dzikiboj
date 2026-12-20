@@ -9,6 +9,10 @@ const looks=require('./src/looks.js');
 const Forest=require('./src/world.js');
 const fixedClock=require('./src/timer.js');
 const { mergeInput } = require('./src/net/input.js');
+const publisher=require('./src/net/broadcast.js');
+let WebSocketServer;
+try { ({WebSocketServer}=require('ws')); }
+catch (error) { if(error.code!=='MODULE_NOT_FOUND')throw error; }
 const html=fs.readFileSync(__dirname+'/Dzikoboj.html');
 function createServer(newSeed=()=>randomBytes(4).readUInt32LE(),makeGame=Forest.createNew,invite='',prewarm=false){
  const rooms=new Map(),clients=new Map();
@@ -31,76 +35,110 @@ function createServer(newSeed=()=>randomBytes(4).readUInt32LE(),makeGame=Forest.
      prepareTimer.unref()
    }
  }
- // Quick Tunnels do not forward SSE. Serve one compressed snapshot
- // per update to all peers, independently of their input requests.
- function snapshot(req,res,room,join){
-   res.setHeader('Content-Type','application/json');
-   const body=()=>JSON.stringify({state:room.g.s,...join});
-   if(!/\bgzip\b/i.test(req.headers['accept-encoding']||''))return res.end(body());
-   res.setHeader('Content-Encoding','gzip');
-   if(join)return res.end(zlib.gzipSync(body(),{level:1}));
-   if(room.stamp!==room.g.s.time){
-     room.cached=zlib.gzipSync(body(),{level:1});room.stamp=room.g.s.time
+ function admission(name){
+   if(!name||!/^[a-zA-Z0-9_-]{1,24}$/.test(name))return 400;
+   const room=rooms.get(name);
+   if(room?room.users.size>=8:rooms.size>=8)return 503;
+   return 0
+ }
+ function join(name,delta,transport){
+   if(!rooms.has(name)){
+     const g=spare||makeGame(newSeed());
+     spare=null;
+     rooms.set(name,{name,g,inputs:{},users:new Set()})
    }
-   res.end(room.cached)
+   const room=rooms.get(name),id=randomUUID(),token=randomUUID();
+   const user={room,id,token,seen:Date.now(),at:Date.now(),delta,...transport};
+   room.g.join(id,'Gracz '+(room.users.size+1));
+   room.users.add(user);clients.set(token,user);
+   if(delta){
+     room.feed ||= publisher();
+     room.feed.publish(room.g.s);
+     user.seq=room.feed.seq
+   }
+   return user
+ }
+ function welcome({room,delta,id,token,socket}){
+   const identity=socket?{id}:{id,token};
+   return delta?room.feed.encode(0,identity):JSON.stringify({state:room.g.s,...identity})
+ }
+ function input(user,u){
+   const {room,id}=user,p=room.g.s.players[id];
+   const next=mergeInput(u,room.inputs[id],Forest.items);
+   if(!next)return 400;
+   if(!p)return 410;
+   room.inputs[id]=next;
+   if(looks.valid(u.look))p.look=looks.clean(u.look);
+   if(typeof u.username==='string')p.name=u.username.trim().slice(0,16)||'Gracz';
+   user.at=user.seen=Date.now();
+   return 204
+ }
+ function json(req,res,body){
+   res.setHeader('Content-Type','application/json');
+   if(body.length<800||!acceptsGzip(req))return res.end(body);
+   res.setHeader('Content-Encoding','gzip');
+   res.end(zlib.gzipSync(body,{level:1}))
+ }
+ function acceptsGzip(req){
+   const accept=req.headers['accept-encoding']||'';
+   return /\bgzip\b/i.test(accept)&&!/gzip\s*;\s*q=0(?:\.0*)?\s*(?:,|$)/i.test(accept)
  }
  function broadcast(room){
-   // Only the handshake contains a player's private input token.
-   const packet='data: '+JSON.stringify({state:room.g.s})+'\n\n';
-   for(const {res,output} of room.users)if(!res.writableNeedDrain&&!output.writableNeedDrain)output.write(packet)
+   if(room.feed)room.feed.publish(room.g.s);
+   if(invite)return;
+   let legacy;
+   for(const user of room.users){
+     const {res,output,socket}=user;
+     if(socket){
+       if(socket.readyState!==1||socket.bufferedAmount>32768)continue;
+     }else if(res.writableNeedDrain||output.writableNeedDrain)continue;
+     const packet=user.delta?room.feed.encode(user.seq):
+       (legacy ||= JSON.stringify({state:room.g.s}));
+     if(socket)socket.send(packet);
+     else output.write('data: '+packet+'\n\n');
+     if(user.delta)user.seq=room.feed.seq
+   }
  }
  const server=http.createServer((req,res)=>{
    function reply(status,body=''){res.writeHead(status);res.end(body)}
    const url=new URL('http://game.local'+req.url);
+   const name=url.searchParams.get('room');
+   const delta=url.searchParams.get('v')==='2';
    res.setHeader('Cache-Control','no-store');
    res.setHeader('Cross-Origin-Resource-Policy','same-origin');
    res.setHeader('Referrer-Policy','no-referrer');
    if(invite){
      if(url.pathname==='/state'||url.pathname==='/leave'){
        const peer=clients.get(req.headers.authorization?.replace(/^Bearer /,''));
-       if(!peer||req.method!=='POST')return reply(403);
+       if(!peer||peer.socket||req.method!=='POST')return reply(403);
        if(url.pathname==='/leave'){leave(peer);return reply(204)}
-       peer.seen=Date.now();return snapshot(req,res,peer.room)
+       peer.seen=Date.now();
+       const since=Number(url.searchParams.get('since'));
+       return json(req,res,peer.delta?peer.room.feed.encode(Number.isSafeInteger(since)?since:0):
+         JSON.stringify({state:peer.room.g.s}))
      }
-     if(url.pathname!=='/input'&&url.searchParams.get('room')!==invite)return reply(404)
+     if(url.pathname!=='/input'&&name!==invite)return reply(404)
    }
    if(req.method==='GET'&&url.pathname==='/'){
      res.setHeader('Content-Type','text/html; charset=utf-8');return reply(200,page)
    }
    if(invite?req.method==='POST'&&url.pathname==='/join':req.method==='GET'&&url.pathname==='/events'){
-     const name=url.searchParams.get('room');
-     if(!name||!/^[a-zA-Z0-9_-]{1,24}$/.test(name))return reply(400);
-     if(!rooms.has(name)){
-       if(rooms.size>=8)return reply(503);
-       const g=spare||makeGame(newSeed());
-       spare=null;
-       rooms.set(name,{name,g,inputs:{},users:new Set()})
-     }
-     const room=rooms.get(name);
-     if(room.users.size>=8)return reply(503);
-     if(invite){
-       const id=randomUUID(),token=randomUUID(),client={room,id,token,seen:Date.now(),at:Date.now()};
-       room.g.join(id,'Gracz '+(room.users.size+1));room.users.add(client);clients.set(token,client);
-       room.stamp=null;return snapshot(req,res,room,{id,token})
-     }
-     const gzip=/\bgzip\b/i.test(req.headers['accept-encoding']||'')&&!/gzip\s*;\s*q=0(?:\.0*)?\s*(?:,|$)/i.test(req.headers['accept-encoding']);
+     const error=admission(name);
+     if(error)return reply(error);
+     if(invite)return json(req,res,welcome(join(name,delta,{})));
+     const gzip=acceptsGzip(req);
      res.writeHead(200,{'Content-Type':'text/event-stream','Connection':'keep-alive','X-Accel-Buffering':'no',
        'Cache-Control':'no-store, no-transform',Vary:'Accept-Encoding',...(gzip?{'Content-Encoding':'gzip'}:{})});
      const output=gzip?zlib.createGzip({level:1,flush:zlib.constants.Z_SYNC_FLUSH}):res;
      if(gzip){output.on('error',()=>res.destroy());output.pipe(res)}
-     const id=randomUUID(),token=randomUUID(),client={room,id,token,res,output,at:Date.now()};
-     room.g.join(id,'Gracz '+(room.users.size+1));room.users.add(client);clients.set(token,client);
-     res.on('close',()=>{
-       if(gzip)output.destroy();
-       leave(client)
-
-     });
-     output.write('data: '+JSON.stringify({state:room.g.s,token,id})+'\n\n');
+     const user=join(name,delta,{res,output});
+     res.on('close',()=>{if(gzip)output.destroy();leave(user)});
+     output.write('data: '+welcome(user)+'\n\n');
      return
    }
    if(req.method==='POST'&&url.pathname==='/input'){
      const user=clients.get(req.headers.authorization?.replace(/^Bearer /,''));
-     if(!user)return reply(403);
+     if(!user||user.socket)return reply(403);
      let data='';
      req.setEncoding('utf8');
      req.on('data',d=>{if(data.length<1024)data+=d});
@@ -108,25 +146,46 @@ function createServer(newSeed=()=>randomBytes(4).readUInt32LE(),makeGame=Forest.
        if(data.length>1024)return reply(413);
        let u;
        try{u=JSON.parse(data)}catch{return reply(400)}
-       const {room,id}=user,p=room.g.s.players[id];
-       const next=mergeInput(u,room.inputs[id],Forest.items);
-       if(!next)return reply(400);
-       if(!p)return reply(410);
-       room.inputs[id]=next;
-       if(looks.valid(u.look))p.look=looks.clean(u.look);
-       if(typeof u.username==='string')p.name=u.username.trim().slice(0,16)||'Gracz';
-       user.at=Date.now();reply(204)
+       reply(input(user,u))
      });return
    }
    reply(404)
  });
+ if(WebSocketServer){
+   const ws=new WebSocketServer({noServer:true,maxPayload:2048,clientTracking:false});
+   server.on('upgrade',(req,socket,head)=>{
+     const url=new URL('http://game.local'+req.url),name=url.searchParams.get('room');
+     // Browser clients must originate from the same host as the game.
+     const origin=req.headers.origin;
+     if(url.pathname!=='/socket'||(invite&&name!==invite)||admission(name)||
+       (origin&&origin!=='https://'+req.headers.host&&origin!=='http://'+req.headers.host)){
+       socket.destroy();return
+     }
+     ws.handleUpgrade(req,socket,head,channel=>{
+       const user=join(name,true,{socket:channel});
+       channel.on('error',()=>channel.terminate());
+       channel.on('close',()=>leave(user));
+       channel.on('message',(data,binary)=>{
+         if(binary)return channel.close(1003);
+         let msg;
+         try{msg=JSON.parse(data.toString())}catch{return channel.close(1007)}
+         if(msg?.resync===true){user.seq=0;return}
+         if(Number.isFinite(msg?.ping)){
+           channel.send(JSON.stringify({pong:msg.ping}));return
+         }
+         if(input(user,msg)!==204)channel.close(1008)
+       });
+       channel.send(welcome(user))
+     })
+   })
+ }
  let step=0,send=false;
  const advance=fixedClock(dt=>{
   step++;
   if(step%2===0)send=true;
   for(const room of rooms.values()){
    for(const user of room.users){
-     if(invite&&Date.now()-user.seen>20000){leave(user);continue}
+     if((invite||user.socket)&&Date.now()-user.seen>20000){user.socket?.terminate();leave(user);continue}
      if(Date.now()-user.at>1100)delete room.inputs[user.id]
    }
    room.g.tick(dt,room.inputs)
@@ -135,7 +194,7 @@ function createServer(newSeed=()=>randomBytes(4).readUInt32LE(),makeGame=Forest.
  const timer=setInterval(()=>{
    send=false;
    advance(performance.now());
-   if(send&&!invite)for(const room of rooms.values())broadcast(room)
+   if(send)for(const room of rooms.values())broadcast(room)
  },16);
  timer.unref();
  server.on('close',()=>{clearInterval(timer);clearTimeout(prepareTimer)});
