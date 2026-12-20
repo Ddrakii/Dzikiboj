@@ -10,14 +10,26 @@ const Forest=require('./src/world.js');
 const fixedClock=require('./src/timer.js');
 const { mergeInput } = require('./src/net/input.js');
 const html=fs.readFileSync(__dirname+'/Dzikoboj.html');
-function createServer(newSeed=()=>randomBytes(4).readUInt32LE(),makeGame=Forest.createNew,invite=''){
+function createServer(newSeed=()=>randomBytes(4).readUInt32LE(),makeGame=Forest.createNew,invite='',prewarm=false){
  const rooms=new Map(),clients=new Map();
+ // Keep one fresh, unticked world ready on the hosted server. Never generate
+ // a spare while someone is playing or recycle the state of a closed room.
+ let spare,prepareTimer;
+ function prepare(){
+   if(!rooms.size&&!spare)spare=makeGame(newSeed())
+ }
+ if(prewarm)prepare();
  const page=invite?Buffer.from(html.toString().replace('<html lang="pl">','<html lang="pl" data-poll>')):html;
  function leave(client){
    const {room,id,token}=client;
    if(!clients.delete(token))return;
    room.users.delete(client);delete room.g.s.players[id];delete room.inputs[id];
-   if(!room.users.size)rooms.delete(room.name)
+   if(!room.users.size)rooms.delete(room.name);
+   if(prewarm&&!rooms.size&&server.listening){
+     clearTimeout(prepareTimer);
+     prepareTimer=setTimeout(prepare,1200);
+     prepareTimer.unref()
+   }
  }
  // Quick Tunnels do not forward SSE. Serve one compressed snapshot
  // per update to all peers, independently of their input requests.
@@ -60,7 +72,9 @@ function createServer(newSeed=()=>randomBytes(4).readUInt32LE(),makeGame=Forest.
      if(!name||!/^[a-zA-Z0-9_-]{1,24}$/.test(name))return reply(400);
      if(!rooms.has(name)){
        if(rooms.size>=8)return reply(503);
-       rooms.set(name,{name,g:makeGame(newSeed()),inputs:{},users:new Set()})
+       const g=spare||makeGame(newSeed());
+       spare=null;
+       rooms.set(name,{name,g,inputs:{},users:new Set()})
      }
      const room=rooms.get(name);
      if(room.users.size>=8)return reply(503);
@@ -124,7 +138,7 @@ function createServer(newSeed=()=>randomBytes(4).readUInt32LE(),makeGame=Forest.
    if(send&&!invite)for(const room of rooms.values())broadcast(room)
  },16);
  timer.unref();
- server.on('close',()=>clearInterval(timer));
+ server.on('close',()=>{clearInterval(timer);clearTimeout(prepareTimer)});
  return server
 }
 module.exports=createServer;
@@ -132,7 +146,7 @@ if(require.main===module){
  const lan=process.argv.includes('--lan'),hosted=process.argv.includes('--hosted');
  const port=hosted?Number(process.env.PORT||8787):8787;
  const path=':8787/?room='+randomBytes(4).toString('hex');
- const server=createServer();
+ const server=createServer(undefined,undefined,'',hosted);
  server.on('error',e=>console.error('Nie udało się uruchomić serwera.',e.message));
  server.listen(port,lan||hosted?'0.0.0.0':'127.0.0.1',()=>{
    if(hosted){console.log('Dzikobój online · port '+port);return}

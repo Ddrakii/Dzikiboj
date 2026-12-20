@@ -549,8 +549,9 @@ function dialog(which){
  if(menu==='kitchen')html=kitchenPanel(s.players[id]);
  if(menu==='welcome')html=worldPanel();
  if(menu==='pause'&&!online)html+='<button id="saveWorld" class="primary">Zapisz świat</button>'+saveButtons()+'<button id="exportCurrent">Eksportuj do pliku</button><button id="goLobby">Menu główne · światy</button>';
- if(menu==='loading')html+='<h2>Łączenie z pokojem…</h2>';
+ if(menu==='loading')html+='<h2>Łączenie z pokojem…</h2><p id="joinStatus" role="status">Czekamy na świat. Możesz już wysłać zaproszenie.</p>'+invitePanel(true);
  if(menu==='error')html+='<h2>Brak połączenia</h2><p>Sprawdź, czy serwer działa i czy w pokoju jest miejsce.</p><button id="retry">Połącz ponownie</button>';
+ if((menu==='loading'||menu==='error')&&!document.documentElement.hasAttribute('data-poll'))html+='<button id="leaveRoom">Wróć do menu głównego</button>';
  if(menu==='pause')html+='<p>Numer świata · '+s.seed+'</p><button id="logs">Dziennik błędów</button>';
  if(menu==='book'||menu==='workshop')html=recipes(s.players[id],menu==='workshop');
  if(menu==='trade'){
@@ -574,6 +575,8 @@ function dialog(which){
  if(menu==='style')wireWardrobe();
  if(menu==='shop'){acornShop.wire();return}
  if(menu==='pause'){wireGraphics();if(online)wireInvite()}
+ if(menu==='loading')wireInvite();
+ if($('#leaveRoom'))$('#leaveRoom').onclick=()=>location.replace('/');
  if($('[data-style]'))$('[data-style]').onclick=openWardrobe;
  if(gearOpen){
    const section=$('#portrait')?.closest('details');
@@ -784,12 +787,19 @@ function controls(){
 let latest = null, connection = null;
 if (online) {
   dialog('loading');
+  const started=performance.now();
+  const waiting=setInterval(()=>{
+    const status=$('#joinStatus');
+    const seconds=Math.floor((performance.now()-started)/1000);
+    if(status&&seconds>=4)status.textContent='Serwer przygotowuje świat · '+seconds+' s. Przy pierwszym wejściu może to chwilę potrwać.';
+  },1000);
   connection = gameAPI.connect({
     room: new URLSearchParams(location.search).get('room'),
     polling: document.documentElement.hasAttribute('data-poll'),
     input: u,
     identity: () => ({ username, look: defaultLook }),
     onJoin(playerId, state) {
+      clearInterval(waiting);
       id = playerId;
       latest = s = state;
       Ruins = makeRuins(s.seed, !!s.expanded, !!s.legacyGrid);
@@ -804,7 +814,7 @@ if (online) {
       dialog('');
     },
     onState(state) { latest = state; },
-    onError() { dialog('error'); }
+    onError() { clearInterval(waiting);dialog('error'); }
   });
 }
 let last=performance.now(),acc=0,frames=0;
@@ -812,6 +822,7 @@ let pausedDrawn=false;
 window.addEventListener('resize',()=>pausedDrawn=false);
 canvas.addEventListener('contextrestored',()=>{resize();clearSurface();shades.clear();pausedDrawn=false});
 function frame(now){
+ if(online&&!latest){last=now;requestAnimationFrame(frame);return}
  if(menu==='seal')sealFrame(now);
  // Carry fractional time across refreshes (75, 120 and 144 Hz).
  if((!menu&&!pausedDrawn&&now-last+(online?0:acc*1000)<(online?12:16.5))||(!online&&menu&&pausedDrawn)){

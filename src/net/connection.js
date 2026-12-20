@@ -35,10 +35,12 @@ function connect({ room, polling, input, identity, onJoin, onState, onError }) {
   let token = '', previous = 0, packet = '', posting = false, closed = false;
   const stream = polling ? pollRoom(room, () => token)
     : new EventSource('/events?room=' + encodeURIComponent(room));
+  const joinTimeout = setTimeout(fail, 45000);
 
   function close() {
     if (closed) return;
     closed = true;
+    clearTimeout(joinTimeout);
     clearInterval(timer);
     stream.close();
     token = '';
@@ -53,6 +55,7 @@ function connect({ room, polling, input, identity, onJoin, onState, onError }) {
     if (closed) return;
     const message = JSON.parse(event.data);
     if (message.token) {
+      clearTimeout(joinTimeout);
       token = message.token;
       onJoin(message.id, message.state);
     } else {

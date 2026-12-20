@@ -75,18 +75,23 @@ function roomAddress(host,code){
    return url.href
  }catch{return null}
 }
-function invitePanel(){
- return '<p>Gra trwa. Po wyjściu ostatniej osoby świat znika.</p><input readonly id="inviteUrl" aria-label="Link do pokoju"><button id="copyInvite">Kopiuj link do pokoju</button>'
+function invitePanel(loading=false){
+ return (loading?'':'<p>Gra trwa. Po wyjściu ostatniej osoby świat znika.</p>')+
+   '<label>Kod pokoju<input readonly id="inviteCode"></label><button id="copyCode">Kopiuj kod</button>'+
+   '<input readonly id="inviteUrl" aria-label="Link do pokoju"><button class="primary" id="copyInvite">Kopiuj link do pokoju</button>'
 }
 function wireInvite(){
- const field=$('#inviteUrl'),btn=$('#copyInvite');
  const code=new URLSearchParams(location.search).get('room');
- field.value=location.origin+'/?room='+encodeURIComponent(code);
- field.onclick=()=>field.select();
- btn.onclick=async()=>{
-   try{await navigator.clipboard.writeText(field.value);btn.textContent='Skopiowano link'}
-   catch{field.focus();field.select();btn.textContent='Skopiuj zaznaczony link · Ctrl+C'}
+ function bind(field,btn,value,label){
+   field.value=value;
+   field.onclick=()=>field.select();
+   btn.onclick=async()=>{
+     try{await navigator.clipboard.writeText(value);btn.textContent='Skopiowano '+label}
+     catch{field.focus();field.select();btn.textContent='Skopiuj zaznaczony '+label+' · Ctrl+C'}
+   }
  }
+ bind($('#inviteCode'),$('#copyCode'),code,'kod');
+ bind($('#inviteUrl'),$('#copyInvite'),location.origin+'/?room='+encodeURIComponent(code),'link')
 }
 function roomPanel(){
  const hosted=location.protocol.startsWith('http');
