@@ -38,7 +38,7 @@ function connect({ room, polling, input, identity, onJoin, onState, onError }) {
   let token = '', previous = -Infinity, packet = '', posting = false, closed = false;
   let channel, socket, joined = false, ping, sentPing = -Infinity, lastState;
   const frames = receiver();
-  const url = '?v=2&room=' + encodeURIComponent(room);
+  const url = '?v=2&flow=1&room=' + encodeURIComponent(room);
   const joinTimeout = setTimeout(fail, 45000);
   const timer = setInterval(transmit, 16);
 
@@ -79,6 +79,7 @@ function connect({ room, polling, input, identity, onJoin, onState, onError }) {
       onJoin(message.id, state);
       transmit();
     } else onState(state);
+    if (socket?.readyState === 1 && frames.seq) socket.send(JSON.stringify({ ack: frames.seq }));
   }
   function fallback() {
     if (closed || joined) return;
@@ -104,8 +105,10 @@ function connect({ room, polling, input, identity, onJoin, onState, onError }) {
         sentPing = now;
       }
     }
-    const data = JSON.stringify({ ...input, ...identity() });
-    if (packet === data && !hasPending(input) && now - previous < 350) return;
+    const command = { ...input, ...identity() };
+    const data = JSON.stringify(command);
+    const keepalive = !socket && !polling && frames.seq ? 110 : 350;
+    if (packet === data && !hasPending(input) && now - previous < keepalive) return;
     if (!hasPending(input) && now - previous < 25 &&
         input.x === lastX && input.y === lastY && input.fire === lastFire && input.block === lastBlock) return;
     packet = data;
@@ -120,7 +123,8 @@ function connect({ room, polling, input, identity, onJoin, onState, onError }) {
     markSent(input);
     try {
       const result = await fetch('/input', {
-        method: 'POST', headers: { Authorization: 'Bearer ' + token }, body: data,
+        method: 'POST', headers: { Authorization: 'Bearer ' + token },
+        body: polling ? data : JSON.stringify({ ...command, ack: frames.seq }),
         signal: AbortSignal.timeout(10000)
       });
       if (!result.ok) fail();

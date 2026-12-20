@@ -105,6 +105,37 @@ test('WebSocket sync, resync, room isolation and authenticated input fallback', 
   await until(b,s=>!s.players[a.id]);
 });
 
+test('slow WebSocket stops after three frames and catches up in one diff without delaying peers', {timeout:10000}, async t=>{
+  const srv=server(()=>42,seed=>forest.create(seed));
+  await new Promise(done=>srv.listen(0,'127.0.0.1',done));
+  const url='ws://127.0.0.1:'+srv.address().port+'/socket?v=2&flow=1&room=backlog';
+  const slow=new ws(url),fast=new ws(url),rx=receiver();
+  t.after(()=>{slow.terminate();fast.terminate();srv.closeAllConnections();srv.close()});
+  const log=[];
+  let live=0;
+  await new Promise((resolve,reject)=>{
+    slow.on('error',reject);fast.on('error',reject);
+    slow.on('message',buf=>{
+      const m=JSON.parse(buf);
+      assert.ok(rx.read(m));
+      log.push(m);
+      if(log.length===4)resolve();
+    });
+    fast.on('message',buf=>{
+      const m=JSON.parse(buf);
+      fast.send(JSON.stringify({ack:m.seq}));
+      if(++live===18){
+        assert.equal(log.length,3);
+        slow.send(JSON.stringify({ack:log[2].seq}));
+      }
+    });
+  });
+  assert.ok(live>=18);
+  assert.equal(log[3].base,log[2].seq);
+  assert.ok(log[3].seq-log[2].seq>8);
+  assert.equal(log[3].changes.length,1);
+});
+
 test('relay delta polling respects invite and requested frame', {timeout:10000}, async t=>{
   const srv=server(()=>42,seed=>forest.create(seed),'testInvite');
   await new Promise(done=>srv.listen(0,'127.0.0.1',done));

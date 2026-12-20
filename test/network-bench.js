@@ -31,10 +31,15 @@ async function trial(modern, count) {
         }
       }
       if(modern) {
-        const socket = new WS('ws://'+host+'/socket?v=2&room=bench');
+        const socket = new WS('ws://'+host+'/socket?v=2&flow=1&room=bench');
         socket.on('error',reject);
         close.push(()=>socket.terminate());
-        socket.on('message',buf=>{if(active)bytes+=buf.length;read(JSON.parse(buf))});
+        socket.on('message',buf=>{
+          if(active)bytes+=buf.length;
+          const frame=JSON.parse(buf);
+          read(frame);
+          socket.send(JSON.stringify({ack:frame.seq}));
+        });
         send = body=>socket.send(body);
       } else {
         const req = http.get('http://'+host+'/events?room=bench',{headers:{'accept-encoding':'gzip'}},res=>{

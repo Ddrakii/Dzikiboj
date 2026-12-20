@@ -72,17 +72,23 @@ function publisher() {
     if (history.length > 8) history.shift();
     snapshot = packet = undefined;
   }
-  function encode(since, identity) {
+  function encode(since, identity, lastSent) {
     if (identity) return JSON.stringify({ state, seq, ...identity });
     if (since === seq - 1 && since > 0) {
       return packet ||= JSON.stringify({ base: since, seq, changes: [history.at(-1)] });
+    }
+    // A slow stream needs the final positions only, even after a long pause.
+    // apply() keeps previous states immutable, so one reference per peer suffices.
+    if (lastSent && since > 0 && since < seq) {
+      const patch = change(lastSent, state);
+      return JSON.stringify({ base: since, seq, changes: patch === undefined ? [] : [patch] });
     }
     if (since > 0 && since <= seq && seq - since <= history.length) {
       return JSON.stringify({ base: since, seq, changes: history.slice(history.length - (seq - since)) });
     }
     return snapshot ||= JSON.stringify({ seq, state });
   }
-  return { publish, encode, get seq() { return seq; } };
+  return { publish, encode, get seq() { return seq; }, get state() { return state; } };
 }
 
 module.exports = publisher;

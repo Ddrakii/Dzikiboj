@@ -54,7 +54,11 @@ function createServer(newSeed=()=>randomBytes(4).readUInt32LE(),makeGame=Forest.
    if(delta){
      room.feed ||= publisher();
      room.feed.publish(room.g.s);
-     user.seq=room.feed.seq
+     user.seq=room.feed.seq;
+     if(user.flow){
+       user.pending=[user.seq];
+       user.lastSent=room.feed.state
+     }
    }
    return user
  }
@@ -62,11 +66,16 @@ function createServer(newSeed=()=>randomBytes(4).readUInt32LE(),makeGame=Forest.
    const identity=socket?{id}:{id,token};
    return delta?room.feed.encode(0,identity):JSON.stringify({state:room.g.s,...identity})
  }
+ function acknowledge(user,seq){
+   if(!user.flow||!Number.isSafeInteger(seq)||seq>user.seq)return;
+   while(user.pending.length&&user.pending[0]<=seq)user.pending.shift()
+ }
  function input(user,u){
    const {room,id}=user,p=room.g.s.players[id];
    const next=mergeInput(u,room.inputs[id],Forest.items);
    if(!next)return 400;
    if(!p)return 410;
+   acknowledge(user,u.ack);
    room.inputs[id]=next;
    if(looks.valid(u.look))p.look=looks.clean(u.look);
    if(typeof u.username==='string')p.name=u.username.trim().slice(0,16)||'Gracz';
@@ -90,14 +99,21 @@ function createServer(newSeed=()=>randomBytes(4).readUInt32LE(),makeGame=Forest.
      const {res,output,socket}=user;
      // A tunnel room can contain both polling and WebSocket clients.
      if(!socket&&!output)continue;
+     // A reverse proxy can drain our socket while a browser is still behind.
+     // Cap unconfirmed updates per recipient, never stall the whole room.
+     if(user.flow&&user.pending.length>=3)continue;
      if(socket){
        if(socket.readyState!==1||socket.bufferedAmount>32768)continue;
      }else if(res.writableNeedDrain||output.writableNeedDrain)continue;
-     const packet=user.delta?room.feed.encode(user.seq):
+     const packet=user.delta?room.feed.encode(user.seq,null,user.lastSent):
        (legacy ||= JSON.stringify({state:room.g.s}));
      if(socket)socket.send(packet);
      else output.write('data: '+packet+'\n\n');
-     if(user.delta)user.seq=room.feed.seq
+     if(user.delta)user.seq=room.feed.seq;
+     if(user.flow){
+       user.pending.push(user.seq);
+       user.lastSent=room.feed.state
+     }
    }
  }
  const server=http.createServer((req,res)=>{
@@ -132,7 +148,7 @@ function createServer(newSeed=()=>randomBytes(4).readUInt32LE(),makeGame=Forest.
        'Cache-Control':'no-store, no-transform',Vary:'Accept-Encoding',...(gzip?{'Content-Encoding':'gzip'}:{})});
      const output=gzip?zlib.createGzip({level:1,flush:zlib.constants.Z_SYNC_FLUSH}):res;
      if(gzip){output.on('error',()=>res.destroy());output.pipe(res)}
-     const user=join(name,delta,{res,output});
+     const user=join(name,delta,{res,output,flow:delta&&url.searchParams.get('flow')==='1'});
      res.on('close',()=>{if(gzip)output.destroy();leave(user)});
      output.write('data: '+welcome(user)+'\n\n');
      return
@@ -163,14 +179,19 @@ function createServer(newSeed=()=>randomBytes(4).readUInt32LE(),makeGame=Forest.
        socket.destroy();return
      }
      ws.handleUpgrade(req,socket,head,channel=>{
-       const user=join(name,true,{socket:channel});
+       const user=join(name,true,{socket:channel,flow:url.searchParams.get('flow')==='1'});
        channel.on('error',()=>channel.terminate());
        channel.on('close',()=>leave(user));
        channel.on('message',(data,binary)=>{
          if(binary)return channel.close(1003);
          let msg;
          try{msg=JSON.parse(data.toString())}catch{return channel.close(1007)}
-         if(msg?.resync===true){user.seq=0;return}
+         if(msg?.resync===true){
+           user.seq=0;user.lastSent=null;
+           if(user.flow)user.pending.length=0;
+           return
+         }
+         if(msg?.ack!=null){acknowledge(user,msg.ack);return}
          if(Number.isFinite(msg?.ping)){
            channel.send(JSON.stringify({pong:msg.ping}));return
          }
