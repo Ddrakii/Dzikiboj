@@ -85,10 +85,11 @@ function createServer(newSeed=()=>randomBytes(4).readUInt32LE(),makeGame=Forest.
  }
  function broadcast(room){
    if(room.feed)room.feed.publish(room.g.s);
-   if(invite)return;
    let legacy;
    for(const user of room.users){
      const {res,output,socket}=user;
+     // A tunnel room can contain both polling and WebSocket clients.
+     if(!socket&&!output)continue;
      if(socket){
        if(socket.readyState!==1||socket.bufferedAmount>32768)continue;
      }else if(res.writableNeedDrain||output.writableNeedDrain)continue;

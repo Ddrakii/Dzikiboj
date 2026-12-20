@@ -114,6 +114,16 @@ test('relay delta polling respects invite and requested frame', {timeout:10000},
   assert.equal((await post('/join?room=wrong&v=2')).status,404);
   const first=await (await post('/join?room=testInvite&v=2')).json();
   const rx=receiver();rx.read(first);
+  const peer=new ws(base.replace('http:', 'ws:')+'/socket?room=testInvite&v=2');
+  t.after(()=>peer.terminate());
+  const second=receiver();
+  await new Promise((resolve,reject)=>{
+    peer.on('error',reject);
+    peer.on('message',buf=>{
+      const state=second.read(JSON.parse(buf));
+      if(state.time>0&&second.seq>2&&Object.keys(state.players).length===2)resolve();
+    });
+  });
   await new Promise(r=>setTimeout(r,160));
   const patch=await (await post('/state?since='+rx.seq,first.token)).json();
   assert.ok(patch.changes);
